@@ -232,3 +232,20 @@ mod tests {
         assert!((sm1 - f[1]).abs() < 1e-8, "sum_wt2={} F1={}", sm1, f[1]);
     }
 }
+
+    #[test]
+    fn rys2_large_x() {
+        // Check nroots=2 at large x values (relevant for d-shell nuclear integrals)
+        for &x in &[10.0_f64, 35.5, 81.0] {
+            let mut u = [0.0_f64; 2]; let mut w = [0.0_f64; 2];
+            rys_roots(2, x, &mut u, &mut w);
+            let mut f = [0.0_f64; 4];
+            gamma_inc_like(&mut f, x, 3);
+            let t2: Vec<f64> = u.iter().map(|&ui| ui/(1.0+ui)).collect();
+            for k in 0..4 {
+                let mom: f64 = (0..2).map(|i| w[i] * t2[i].powi(k as i32)).sum();
+                let rel = (mom - f[k]).abs() / (f[k].abs() + 1e-300);
+                assert!(rel < 1e-8, "x={x} k={k}: mom={mom:.6e} ref={:.6e} rel={rel:.2e}", f[k]);
+            }
+        }
+    }

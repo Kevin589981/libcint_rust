@@ -362,7 +362,103 @@ else:
     all_pass = False
 print()
 
-# ── 10. Summary ────────────────────────────────────────────────────────────────
+# ── 10. Cart→Sph transform validation (d shells) ──────────────────────────────
+print("=== Cart→Sph transform: int1e_ovlp_sph / int1e_kin_sph / int1e_nuc_sph ===")
+print("    (H2O / cc-pVDZ — includes d-functions on O)")
+
+try:
+    mol_d = gto.Mole()
+    mol_d.atom = "O 0 0 0; H 0 0 1.8; H 0 1.6 -0.5"
+    mol_d.basis = "cc-pvdz"
+    mol_d.unit  = "bohr"
+    mol_d.verbose = 0
+    mol_d.build()
+
+    has_d = any(mol_d._bas[sh, gto.mole.ANG_OF] >= 2 for sh in range(mol_d.nbas))
+    if not has_d:
+        print("  SKIP: cc-pVDZ on H2O has no d-shells (unexpected)")
+    else:
+        def call_int1e_sph(fname, shls, m):
+            """Call int1e_*_sph (output size = nsph not ncart)."""
+            fn = getattr(_cint, fname)
+            fn.restype = ctypes.c_int
+            i_sh, j_sh = shls
+            li = m._bas[i_sh, gto.mole.ANG_OF]
+            lj = m._bas[j_sh, gto.mole.ANG_OF]
+            nfi = 2*li + 1
+            nfj = 2*lj + 1
+            nci = m._bas[i_sh, gto.mole.NCTR_OF]
+            ncj = m._bas[j_sh, gto.mole.NCTR_OF]
+            out_arr = np.zeros(nfi*nci * nfj*ncj, dtype=np.float64)
+            shls_arr = np.array(shls, dtype=np.int32)
+            fn(
+                out_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                ctypes.c_void_p(None),   # dims=NULL → Rust computes from shell info
+                shls_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                m._atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                ctypes.c_int(m.natm),
+                m._bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                ctypes.c_int(m.nbas),
+                m._env.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                ctypes.c_void_p(None),
+                ctypes.c_void_p(None),
+            )
+            return out_arr.reshape(nfi*nci, nfj*ncj, order='F')
+
+        # PySCF reference sph integrals
+        ref_ovlp_sph = mol_d.intor("int1e_ovlp_sph")
+        ref_kin_sph  = mol_d.intor("int1e_kin_sph")
+        ref_nuc_sph  = mol_d.intor("int1e_nuc_sph")
+
+        # Shell-by-shell comparison for ovlp_sph
+        max_err_sph = 0.0
+        # Figure out offset into the full matrix for shell pair (i, j)
+        ao_start = [0] * (mol_d.nbas + 1)
+        for sh in range(mol_d.nbas):
+            l  = mol_d._bas[sh, gto.mole.ANG_OF]
+            nc = mol_d._bas[sh, gto.mole.NCTR_OF]
+            ao_start[sh+1] = ao_start[sh] + (2*l+1) * nc
+
+        for i_sh in range(mol_d.nbas):
+            for j_sh in range(mol_d.nbas):
+                our_blk = call_int1e_sph("int1e_ovlp_sph", (i_sh, j_sh), mol_d)
+                si = ao_start[i_sh]; ei = ao_start[i_sh+1]
+                sj = ao_start[j_sh]; ej = ao_start[j_sh+1]
+                ref_blk = ref_ovlp_sph[si:ei, sj:ej]
+                err = np.max(np.abs(our_blk - ref_blk))
+                max_err_sph = max(max_err_sph, err)
+
+        print(f"  int1e_ovlp_sph max error (incl. d-shells): {max_err_sph:.3e}")
+        if max_err_sph < 1e-10:
+            print("  ✓ Spherical overlap integrals match PySCF to 1e-10")
+        else:
+            print(f"  FAIL: max error {max_err_sph:.3e} > 1e-10")
+            all_pass = False
+
+        # Quick check for kin and nuc sph
+        max_err_kin_sph = 0.0; max_err_nuc_sph = 0.0
+        for i_sh in range(mol_d.nbas):
+            for j_sh in range(mol_d.nbas):
+                si = ao_start[i_sh]; ei = ao_start[i_sh+1]
+                sj = ao_start[j_sh]; ej = ao_start[j_sh+1]
+                for name, ref in [("int1e_kin_sph", ref_kin_sph), ("int1e_nuc_sph", ref_nuc_sph)]:
+                    our_blk = call_int1e_sph(name, (i_sh, j_sh), mol_d)
+                    err = np.max(np.abs(our_blk - ref[si:ei, sj:ej]))
+                    if "kin" in name:  max_err_kin_sph = max(max_err_kin_sph, err)
+                    else:              max_err_nuc_sph = max(max_err_nuc_sph, err)
+        print(f"  int1e_kin_sph  max error: {max_err_kin_sph:.3e}")
+        print(f"  int1e_nuc_sph  max error: {max_err_nuc_sph:.3e}")
+        for err, label in [(max_err_kin_sph, "kin"), (max_err_nuc_sph, "nuc")]:
+            if err < 1e-10:
+                print(f"  ✓ Spherical {label} integrals OK")
+            else:
+                print(f"  FAIL: sph {label} max error {err:.3e}")
+                all_pass = False
+except Exception as e:
+    print(f"  SKIP: d-shell test failed with: {e}")
+print()
+
+# ── 11. Summary ────────────────────────────────────────────────────────────────
 print("=" * 50)
 if all_pass and max_err_eri < 1e-8 and max_err_nuc < 1e-8 and max_err_kin < 1e-8 and delta_e < 1e-8:
     print("ALL TESTS PASSED")

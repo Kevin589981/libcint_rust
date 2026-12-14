@@ -269,20 +269,30 @@ fn overlap_analytical(
     //   s(2,0)_x = pax^2 + aij2
     //   etc.
 
+    // 1D overlap S(m,n) via OS upward recursion then j-transfer.
+    // Works for any m,n (supports s through g shells).
     let s = |m: usize, n: usize, pa: f64, pb: f64| -> f64 {
-        match (m, n) {
-            (0, 0) => 1.0,
-            (1, 0) => pa,
-            (0, 1) => pb,
-            (2, 0) => pa*pa + aij2,
-            (0, 2) => pb*pb + aij2,
-            (1, 1) => pa*pb + aij2,
-            (2, 1) => (pa*pa + aij2)*pb + 2.0*pa*aij2,
-            (1, 2) => pa*(pb*pb + aij2) + 2.0*pb*aij2,
-            (3, 0) => pa*(pa*pa + 3.0*aij2),
-            (0, 3) => pb*(pb*pb + 3.0*aij2),
-            _ => panic!("overlap: (m={m}, n={n}) not implemented"),
+        let nmax = m + n;
+        // Upward recursion: g[k] = S(k, 0)
+        let mut g = vec![0.0f64; nmax + 2];
+        g[0] = 1.0;
+        if nmax >= 1 { g[1] = pa; }
+        for k in 1..nmax {
+            g[k + 1] = pa * g[k] + k as f64 * aij2 * g[k - 1];
         }
+        if n == 0 { return g[m]; }
+        // j-transfer: S(m, j) = S(m+1, j-1) + (pb - pa) * S(m, j-1)
+        let abx = pb - pa;
+        let cols = n + 1;
+        let mut arr = vec![0.0f64; (nmax + 1) * cols];
+        for row in 0..=nmax { arr[row * cols] = g[row]; }
+        for col in 1..=n {
+            for row in 0..=(nmax - col) {
+                arr[row * cols + col] =
+                    arr[(row + 1) * cols + col - 1] + abx * arr[row * cols + col - 1];
+            }
+        }
+        arr[m * cols + n]
     };
 
     let (i_nx, i_ny, i_nz) = cart_comp_l(i_l);
